@@ -77,6 +77,8 @@
     incomplete_visit: 'กรอกใบงานยังไม่ครบ กรุณาตรวจสอบข้อที่ยังไม่ตอบ',
     missing_resolution: 'กรุณาระบุวิธีแก้ไขก่อนปิดปัญหา',
     missing_reason: 'กรุณาระบุเหตุผลการเลื่อนหรือยกเลิกแผน',
+    bad_postpone_date: 'วันที่ขอเลื่อนต้องเป็นวันนี้หรือหลังจากนี้ และไม่ซ้ำวันนัดปัจจุบัน',
+    postpone_changed: 'คำขอเลื่อนนี้ถูกแก้ไขหรือตัดสินไปแล้ว กรุณารีเฟรช',
     missing_owner: 'กรุณาระบุผู้รับผิดชอบหลัก',
     missing_applies_to: 'กรุณาเลือกประเภทเครื่องอย่างน้อย 1 ประเภท',
     bad_location: 'อ่านพิกัดไม่ได้ ใช้รูปแบบ 13.7563, 100.5018 หรือลิงก์ Google Maps แบบเต็ม',
@@ -120,13 +122,16 @@
     presenceSearch: '',
     presenceRandomMac: false,
     presenceSelectedKey: null,
-    presenceViewMode: 'map', // 'map' | 'list' | 'security'
+    presenceViewMode: 'map', // 'map' | 'list' | 'tunnel' | 'security'
     presenceHistCache: {},
     presenceHistSelectedDay: {},
     presenceInvHealthOpen: false,
     securityDays: 7,
     securitySiteId: '',
     securityData: null,
+    securityGroup: 'risk', // 'risk' | 'storage' | 'nonwork'
+    tunnelDays: 30,
+    tunnelData: null,
     navSeq: 0
   };
 
@@ -1004,6 +1009,7 @@
     right.appendChild(btn('ส่งออก Excel', 'sm', function () { runExportMonth(data.month); }, 'download'));
     head.appendChild(right);
     v.appendChild(head);
+    if (data.postpone_requests && data.postpone_requests.length) v.appendChild(renderPostponeRequests(data.postpone_requests));
 
     // Asymmetric KPI Strip (one lead completion block + secondary counters)
     var k = data.kpi;
@@ -1091,6 +1097,82 @@
     var tblHost = el('div');
     v.appendChild(tblHost);
     renderOverviewContent(tblHost);
+  }
+
+  // ---------------- Postpone requests: staff ask on งานของฉัน, ADMIN decides here ----------------
+  function renderPostponeRequests(list) {
+    var box = el('section', 'card');
+    box.style.marginBottom = '12px';
+    box.appendChild(el('h3', 'item-title', 'คำขอเลื่อนกำหนดรออนุมัติ (' + list.length + ')'));
+    var grid = el('div', 'list-grid two');
+    grid.style.marginTop = '8px';
+    list.forEach(function (p) {
+      var card = el('div', 'item-card');
+      card.appendChild(el('span', 'site-code', p.site_code + ' · ' + p.kind));
+      card.appendChild(el('h4', 'item-title', p.site_name));
+      var meta = el('div', 'item-meta');
+      meta.appendChild(el('span', '', thaiDate(p.due_date) + ' ขอเป็น ' + thaiDate(p.postpone_due)));
+      meta.appendChild(el('span', '', 'โดย ' + (p.postpone_by_name || p.postpone_by)));
+      card.appendChild(meta);
+      card.appendChild(el('div', '', 'เหตุผล: ' + p.postpone_reason));
+      var act = el('div', 'row-actions');
+      var decide = function (approve) {
+        [].forEach.call(act.children, function (b) { b.disabled = true; });
+        api('plan_postpone_decide', { plan_id: p.id, approve: approve, postpone_due: p.postpone_due }).then(function () {
+          showMsg(approve ? 'อนุมัติแล้ว เลื่อนนัด ' + p.site_code + ' เป็น ' + thaiDate(p.postpone_due) : 'ไม่อนุมัติคำขอของ ' + p.site_code + ' แล้ว วันนัดคงเดิม', 'ok');
+          loadOverview();
+        }).catch(function (e) {
+          [].forEach.call(act.children, function (b) { b.disabled = false; });
+          showMsg(e.message, 'err');
+        });
+      };
+      act.appendChild(btn('อนุมัติ', 'primary sm', function () { decide(true); }));
+      act.appendChild(btn('ไม่อนุมัติ', 'sm', function () {
+        if (confirm('ไม่อนุมัติคำขอเลื่อนของ ' + p.site_code + ' หรือไม่')) decide(false);
+      }));
+      card.appendChild(act);
+      grid.appendChild(card);
+    });
+    box.appendChild(grid);
+    return box;
+  }
+
+  function openPostponeModal(p) {
+    openModal('ขอเลื่อนกำหนด ' + p.site_code + ' (' + p.kind + ')', function (body, close) {
+      body.appendChild(el('div', 'msg warn', 'วันนัดจะเปลี่ยนเมื่อผู้ดูแลอนุมัติ และคะแนนยังคิดจากวันนัดเดิม ' + thaiDate(p.original_due_date)));
+      var fDue = el('label', 'field');
+      fDue.appendChild(el('span', 'lbl', 'วันนัดใหม่ที่ขอ *'));
+      var iDue = el('input', 'input');
+      iDue.type = 'date';
+      iDue.min = bkkToday();
+      iDue.value = p.postpone_due || '';
+      fDue.appendChild(iDue);
+      body.appendChild(fDue);
+      var fReason = el('label', 'field');
+      fReason.appendChild(el('span', 'lbl', 'เหตุผล *'));
+      var iReason = el('input', 'input');
+      iReason.maxLength = 300;
+      iReason.placeholder = 'เช่น มีภารกิจด่วนที่สาขาอื่น';
+      iReason.value = p.postpone_reason || '';
+      fReason.appendChild(iReason);
+      body.appendChild(fReason);
+      var errEl = el('div', 'fielderr');
+      body.appendChild(errEl);
+      var act = el('div', 'row-actions');
+      var send = btn('ส่งคำขอ', 'primary', function () {
+        errEl.textContent = '';
+        if (!iDue.value) { errEl.textContent = 'กรุณาเลือกวันนัดใหม่'; iDue.focus(); return; }
+        if (!iReason.value.trim()) { errEl.textContent = 'กรุณาระบุเหตุผล'; iReason.focus(); return; }
+        send.disabled = true;
+        api('plan_postpone_request', { plan_id: p.id, due_date: iDue.value, reason: iReason.value.trim() }).then(function (res) {
+          close();
+          showMsg(res.sent ? 'ส่งคำขอแล้ว และแจ้งผู้ดูแลทาง LINE แล้ว' : 'ส่งคำขอแล้ว ผู้ดูแลจะเห็นที่หน้าภาพรวม (ส่ง LINE ไม่ได้)', 'ok');
+          loadMyTasks();
+        }).catch(function (e) { send.disabled = false; errEl.textContent = e.message; });
+      });
+      act.appendChild(send);
+      body.appendChild(act);
+    });
   }
 
   function filterOverviewPlans(data) {
@@ -1663,6 +1745,12 @@
         act.appendChild(btn(bLbl, p.status === 'submitted' || p.status === 'late' ? 'sm' : 'primary sm', function () {
           openVisit(p.id);
         }));
+        if (p.status !== 'submitted' && p.status !== 'late') {
+          if (p.postpone_due) {
+            meta.appendChild(el('span', 'badge warn', 'ขอเลื่อนเป็น ' + thaiDate(p.postpone_due) + ' · รออนุมัติ'));
+          }
+          act.appendChild(btn(p.postpone_due ? 'แก้คำขอเลื่อน' : 'ขอเลื่อนกำหนด', 'sm', function () { openPostponeModal(p); }));
+        }
         card.appendChild(act);
         grid.appendChild(card);
       });
@@ -4273,9 +4361,9 @@
     var modeSeg = el('div', 'seg');
     modeSeg.setAttribute('role', 'group');
     modeSeg.setAttribute('aria-label', 'สลับมุมมองแผนที่หรือรายการ');
-    var modeChoices = [['map', 'แผนที่'], ['list', 'มุมมองรายการ']];
+    var modeChoices = [['map', 'แผนที่'], ['list', 'มุมมองรายการ'], ['tunnel', 'เน็ตหลุดบ่อย']];
     if (data.can_view_security) {
-      modeChoices.push(['security', 'เว็บที่เข้า / ถูกบล็อก']);
+      modeChoices.push(['security', 'เว็บเสี่ยง']);
     } else if (state.presenceViewMode === 'security') {
       state.presenceViewMode = 'map';
     }
@@ -4292,6 +4380,7 @@
     hRight.appendChild(modeSeg);
     hRight.appendChild(btn('รีเฟรช', 'sm', function () {
       if (state.presenceViewMode === 'security') loadSecurityOverview();
+      else if (state.presenceViewMode === 'tunnel') loadTunnelReport();
       else loadPresence(false);
     }, 'refresh'));
     head.appendChild(hRight);
@@ -4301,6 +4390,13 @@
       var secHost = el('div');
       v.appendChild(secHost);
       renderSecuritySubView(secHost, data);
+      return;
+    }
+
+    if (state.presenceViewMode === 'tunnel') {
+      var tunHost = el('div');
+      v.appendChild(tunHost);
+      renderTunnelReport(tunHost);
       return;
     }
 
@@ -4946,166 +5042,223 @@
   function loadSecurityOverview() {
     var req = { days: state.securityDays || 7 };
     if (state.securitySiteId) req.site_id = Number(state.securitySiteId);
+    var key = JSON.stringify(req);
+    state.securityReq = key;
     api('security_overview', req).then(function (res) {
+      if (state.securityReq !== key) return; // a newer filter was chosen while this one loaded
       state.securityData = res;
-      if (state.tab === 'devices' && state.presenceViewMode === 'security') {
-        renderPresenceView(false);
-      }
+      if (state.tab === 'devices' && state.presenceViewMode === 'security') renderPresenceView(false);
     }).catch(function (e) { showMsg(e.message, 'err'); });
   }
 
+  // Small table builder for the report views: cols = [[header, cellFn]], cellFn returns text or a node.
+  function reportTable(cols, rows) {
+    var wrap = el('div', 'table-wrap');
+    wrap.style.marginTop = '8px';
+    var tbl = el('table', 'grid');
+    var hr = el('tr');
+    cols.forEach(function (c) { hr.appendChild(el('th', '', c[0])); });
+    var th = el('thead'); th.appendChild(hr); tbl.appendChild(th);
+    var tb = el('tbody');
+    rows.forEach(function (r) {
+      var tr = el('tr');
+      cols.forEach(function (c) {
+        var val = c[1](r);
+        var td = el('td', c[2] || '');
+        if (val && val.nodeType) td.appendChild(val); else td.textContent = val;
+        tr.appendChild(td);
+      });
+      tb.appendChild(tr);
+    });
+    tbl.appendChild(tb);
+    wrap.appendChild(tbl);
+    return wrap;
+  }
+
+  function daySeg(options, current, onPick) {
+    var seg = el('div', 'seg');
+    options.forEach(function (d) {
+      var b = el('button', '', d + ' วันล่าสุด');
+      b.type = 'button';
+      b.setAttribute('aria-pressed', current === d ? 'true' : 'false');
+      b.addEventListener('click', function () { onPick(d); });
+      seg.appendChild(b);
+    });
+    return seg;
+  }
+
+  function webDeviceName(dv) {
+    var name = dv.computer_name || dv.label;
+    return (name ? name + (dv.role ? ' (' + dv.role + ')' : '') + ' · ' : '') + dv.mac + (dv.ip ? ' · ' + dv.ip : '');
+  }
+  function siteText(r) { return r.site_code ? r.site_code + ' ' + r.site_name : 'ยังไม่ผูกสาขา'; }
+
+  function openWebDomainModal(d) {
+    openModal(d.domain, function (body) {
+      body.appendChild(el('p', 'page-sub', 'หมวด ' + d.category + ' · ' + fmtN(d.hits) + ' ครั้ง · ' + fmtN(d.unique_devices) + ' เครื่อง' +
+        (d.unique_devices > d.devices.length ? ' (แสดง ' + d.devices.length + ' เครื่องที่เข้ามากสุด)' : '')));
+      body.appendChild(reportTable([
+        ['สาขา', siteText],
+        ['เครื่อง', webDeviceName, 'dev-mono'],
+        ['ครั้ง', function (x) { return fmtN(x.hits); }, 'dev-mono']
+      ], d.devices));
+    });
+  }
+
+  var WEB_GROUPS = [
+    ['risk', 'เสี่ยง', 'risk_hits'],
+    ['storage', 'ฝากไฟล์ส่วนตัว', 'storage_hits'],
+    ['nonwork', 'ไม่เกี่ยวกับงาน', 'nonwork_hits']
+  ];
+
   function renderSecuritySubView(host, presenceData) {
     host.innerHTML = '';
+    var reload = function () { state.securityData = null; renderSecuritySubView(host, presenceData); };
     var tb = el('div', 'toolbar');
-    var dSeg = el('div', 'seg');
-    [[7, '7 วันล่าสุด'], [30, '30 วันล่าสุด']].forEach(function (d) {
-      var b = el('button', '', d[1]);
-      b.type = 'button';
-      b.setAttribute('aria-pressed', state.securityDays === d[0] ? 'true' : 'false');
-      b.addEventListener('click', function () {
-        state.securityDays = d[0];
-        state.securityData = null;
-        renderSecuritySubView(host, presenceData);
-      });
-      dSeg.appendChild(b);
-    });
-    tb.appendChild(dSeg);
-
+    tb.appendChild(daySeg([7, 30], state.securityDays, function (d) { state.securityDays = d; reload(); }));
     var siteOpts = [{ value: '', label: 'ทุกสาขา' }];
     (presenceData.sites || []).forEach(function (s) {
       if (s.site_id) siteOpts.push({ value: String(s.site_id), label: s.code + ' ' + s.name });
     });
-    tb.appendChild(makeSelect(siteOpts, String(state.securitySiteId || ''), function (nv) {
-      state.securitySiteId = nv;
-      state.securityData = null;
-      renderSecuritySubView(host, presenceData);
-    }, 'กรองสาขา'));
-    tb.appendChild(el('span', 'badge muted', 'ไม่เก็บ URL เต็มและไม่เก็บชื่อพนักงาน · บันทึกประวัติการเปิดดูใน itm_log'));
+    tb.appendChild(makeSelect(siteOpts, String(state.securitySiteId || ''), function (nv) { state.securitySiteId = nv; reload(); }, 'กรองสาขา'));
+    tb.appendChild(el('span', 'badge muted', 'ไม่เก็บ URL เต็มและชื่อพนักงาน · บันทึกประวัติการเปิดดู'));
     host.appendChild(tb);
 
-    if (!state.securityData) {
-      host.appendChild(el('div', 'card', 'กำลังโหลดสรุปข้อมูลเว็บ (Content Filtering)...'));
+    var sec = state.securityData;
+    if (!sec) {
+      host.appendChild(el('div', 'card', 'กำลังโหลดสรุปเว็บเสี่ยง...'));
       loadSecurityOverview();
       return;
     }
 
-    var sec = state.securityData;
     var kpiGrid = el('div', 'kpi-grid');
     var lead = el('div', 'kpi-lead');
     var leadTop = el('div', 'kpi-lead-top');
     var leadL = el('div', 'kpi-lead-main');
-    leadL.appendChild(el('div', 'badge brand', 'เว็บที่ไม่ใช่เว็บงานปกติ (' + sec.days + ' วัน)'));
-    leadL.appendChild(el('div', 'kpi-num-big', fmtN(sec.total_hits) + ' ครั้ง'));
+    leadL.appendChild(el('div', 'badge ' + (sec.risk_domains ? 'err' : 'ok'), 'เว็บเสี่ยงที่เข้าได้ ยังไม่ถูกบล็อก (' + sec.days + ' วัน)'));
+    leadL.appendChild(el('div', 'kpi-num-big', fmtN(sec.risk_domains) + ' เว็บ'));
     leadTop.appendChild(leadL);
-    var leadR = el('div');
-    leadR.style.textAlign = 'right';
-    leadR.appendChild(el('div', '', 'ถูกบล็อก (Denied) ' + fmtN(sec.denied_hits) + ' ครั้ง'));
-    leadR.appendChild(el('div', 'page-sub', 'อนุญาต (Non-Productive) ' + fmtN(sec.allowed_hits) + ' ครั้ง'));
+    var leadR = el('div', 'kpi-lead-side');
+    leadR.appendChild(el('div', 'kpi-lead-count', fmtN(sec.risk_hits) + ' ครั้ง จาก ' + fmtN(sec.risk_devices) + ' เครื่อง'));
+    leadR.appendChild(el('div', 'page-sub', 'บล็อกแล้ว ' + fmtN(sec.denied_hits) + ' ครั้ง'));
     leadTop.appendChild(leadR);
     lead.appendChild(leadTop);
     kpiGrid.appendChild(lead);
-
-    var sub = el('div', 'kpi-sub-grid');
-    var mkMini = function (lbl, val, tone) {
-      var box = el('div', 'kpi-mini' + (tone ? ' ' + tone : ''));
-      box.appendChild(el('div', 'k-lbl', lbl));
-      box.appendChild(el('div', 'k-val', val));
-      return box;
-    };
-    sub.appendChild(mkMini('ถูกบล็อก (Denied)', fmtN(sec.denied_hits), sec.denied_hits > 0 ? 'tone-err' : ''));
-    sub.appendChild(mkMini('เข้าเว็บทั่วไป (Allowed)', fmtN(sec.allowed_hits), ''));
-    sub.appendChild(mkMini('จำนวนโดเมน', fmtN(sec.unique_domains), ''));
-    sub.appendChild(mkMini('จำนวนเครื่อง', fmtN(sec.unique_devices), ''));
-    kpiGrid.appendChild(sub);
     host.appendChild(kpiGrid);
 
-    if (!sec.total_hits) {
-      var emp = el('div', 'empty-state');
-      emp.appendChild(el('h2', '', 'ไม่พบข้อมูลเว็บในกรอบเวลานี้'));
-      emp.appendChild(el('p', '', 'ระบบจะรวบรวมเฉพาะหมวดที่ไม่ใช่เว็บงานปกติ (Productive + Allowed จะถูกข้าม)'));
-      host.appendChild(emp);
-      return;
+    var card = el('div', 'card');
+    card.style.marginTop = '12px';
+    var seg = el('div', 'seg');
+    WEB_GROUPS.forEach(function (g) {
+      var b = el('button', '', g[1] + ' (' + fmtN(sec[g[2]]) + ')');
+      b.type = 'button';
+      b.setAttribute('aria-pressed', state.securityGroup === g[0] ? 'true' : 'false');
+      b.addEventListener('click', function () { state.securityGroup = g[0]; renderSecuritySubView(host, presenceData); });
+      seg.appendChild(b);
+    });
+    card.appendChild(seg);
+    var doms = (sec.domains || []).filter(function (d) { return d.group === state.securityGroup; });
+    if (doms.length) {
+      card.appendChild(reportTable([
+        ['เว็บ', function (d) { return btn(d.domain, 'sm', function () { openWebDomainModal(d); }); }],
+        ['หมวด', function (d) { return el('span', 'badge ' + (d.severe ? 'err' : d.group === 'risk' ? 'warn' : 'muted'), d.category); }],
+        ['ครั้ง', function (d) { return fmtN(d.hits); }, 'dev-mono'],
+        ['เครื่อง', function (d) { return fmtN(d.unique_devices); }, 'dev-mono'],
+        ['สาขา', function (d) { return d.unique_sites === 1 && d.devices[0] ? siteText(d.devices[0]) : fmtN(d.unique_sites) + ' สาขา'; }],
+        ['ล่าสุด', function (d) { return thaiDate(bkkIsoDay(d.last_seen)) + ' ' + bkkTimeHm(d.last_seen); }]
+      ], doms));
+      card.appendChild(el('p', 'page-sub', 'กดชื่อเว็บเพื่อดูเครื่องที่เข้า' + (doms.length >= 100 ? ' · แสดง 100 เว็บแรก' : '') + ' · หมวดมาจาก Sophos อาจจัดผิดได้ ควรตรวจก่อนสั่งบล็อก'));
+    } else {
+      card.appendChild(el('p', 'page-sub', 'ไม่พบเว็บกลุ่มนี้ในช่วงเวลาที่เลือก'));
+    }
+    host.appendChild(card);
+
+    if ((sec.devices || []).length) {
+      var devCard = el('div', 'card');
+      devCard.style.marginTop = '12px';
+      devCard.appendChild(el('h3', 'item-title', 'เครื่องที่ควรดูก่อน'));
+      devCard.appendChild(reportTable([
+        ['สาขา', siteText],
+        ['เครื่อง', webDeviceName, 'dev-mono'],
+        ['เสี่ยง', function (x) { return el('span', 'badge ' + (x.risk_hits ? 'err' : 'muted'), fmtN(x.risk_hits)); }],
+        ['ไม่เกี่ยวกับงาน', function (x) { return fmtN(x.nonwork_hits); }, 'dev-mono'],
+        ['เว็บหลัก', function (x) { return (x.top_domains || []).map(function (y) { return y.domain + ' (' + fmtN(y.hits) + ')'; }).join(', '); }, 'dev-mono']
+      ], sec.devices.slice(0, 25)));
+      host.appendChild(devCard);
     }
 
-    var grid2 = el('div', 'list-grid two');
-    grid2.style.marginTop = '12px';
+    if ((sec.denied_top || []).length) {
+      var det = el('details', 'card');
+      det.style.marginTop = '12px';
+      det.appendChild(el('summary', '', 'บล็อกแล้ว ' + fmtN(sec.denied_hits) + ' ครั้ง'));
+      det.appendChild(reportTable([
+        ['เว็บ', function (d) { return d.domain; }, 'dev-mono'],
+        ['หมวด', function (d) { return d.category; }],
+        ['ครั้ง', function (d) { return fmtN(d.hits); }, 'dev-mono'],
+        ['เครื่อง', function (d) { return fmtN(d.unique_devices); }, 'dev-mono']
+      ], sec.denied_top));
+      host.appendChild(det);
+    }
+  }
 
-    // 1. By Category
-    var catCard = el('div', 'card');
-    catCard.appendChild(el('h3', 'item-title', 'สรุปตามหมวดหมู่เว็บ (' + (sec.by_category || []).length + ' หมวด)'));
-    var catWrap = el('div', 'table-wrap');
-    catWrap.style.marginTop = '8px';
-    var catTbl = el('table', 'grid');
-    catTbl.innerHTML = '<thead><tr><th>หมวดหมู่</th><th>ทั้งหมด</th><th>ถูกบล็อก</th><th>โดเมน</th><th>เครื่อง</th></tr></thead>';
-    var catBdy = el('tbody');
-    (sec.by_category || []).slice(0, 15).forEach(function (c) {
-      var tr = el('tr');
-      tr.appendChild(el('td', '', c.category));
-      tr.appendChild(el('td', 'dev-mono', fmtN(c.hits)));
-      var tdDen = el('td');
-      tdDen.appendChild(el('span', 'badge ' + (c.denied_hits > 0 ? 'err' : 'muted'), fmtN(c.denied_hits)));
-      tr.appendChild(tdDen);
-      tr.appendChild(el('td', 'dev-mono', fmtN(c.unique_domains)));
-      tr.appendChild(el('td', 'dev-mono', fmtN(c.unique_devices)));
-      catBdy.appendChild(tr);
+  // ---------------- Branch internet report (RED disconnects) ----------------
+  function loadTunnelReport() {
+    var days = state.tunnelDays;
+    api('tunnel_report', { days: days }).then(function (res) {
+      if (state.tunnelDays !== days) return;
+      state.tunnelData = res;
+      if (state.tab === 'devices' && state.presenceViewMode === 'tunnel') renderPresenceView(false);
+    }).catch(function (e) { showMsg(e.message, 'err'); });
+  }
+
+  function renderTunnelReport(host) {
+    host.innerHTML = '';
+    var data = state.tunnelData;
+    var tb = el('div', 'toolbar');
+    tb.appendChild(daySeg([7, 30, 90], state.tunnelDays, function (d) {
+      state.tunnelDays = d;
+      state.tunnelData = null;
+      renderTunnelReport(host);
+    }));
+    if (data && data.rows.length) {
+      tb.appendChild(btn('ส่งออก Excel', 'sm', function () { exportTunnelReport(data); }, 'download'));
+    }
+    host.appendChild(tb);
+    if (!data) {
+      host.appendChild(el('div', 'card', 'กำลังโหลดรายงานเน็ตสาขาหลุด...'));
+      loadTunnelReport();
+      return;
+    }
+    var card = el('div', 'card');
+    card.appendChild(el('h3', 'item-title', 'เน็ตสาขาหลุด (' + data.rows.length + ' สาขา)'));
+    card.appendChild(el('p', 'page-sub', 'นับจากการหลุดของ Sophos RED ทั้งในและนอกเวลาทำการ · เก็บข้อมูลตั้งแต่ 26 พ.ย. 2569 ย้อนหลังได้ไม่เกิน 90 วัน'));
+    if (data.rows.length) {
+      card.appendChild(reportTable([
+        ['สาขา', function (r) { return r.site_code ? siteText(r) : r.iface + ' (ยังไม่ผูกสาขา)'; }],
+        ['หลุด (ครั้ง)', function (r) { return fmtN(r.downs); }, 'dev-mono'],
+        ['รวม (นาที)', function (r) { return fmtN(Math.round(r.down_mins)); }, 'dev-mono'],
+        ['นานสุด (นาที)', function (r) { return fmtN(Math.round(r.longest_mins)); }, 'dev-mono'],
+        ['หลุดล่าสุด', function (r) {
+          return r.down_now ? el('span', 'badge err', 'หลุดอยู่ตอนนี้') : thaiDate(bkkIsoDay(r.last_down)) + ' ' + bkkTimeHm(r.last_down);
+        }]
+      ], data.rows));
+    } else {
+      card.appendChild(el('p', '', 'ไม่พบเน็ตหลุดในช่วงเวลานี้'));
+    }
+    host.appendChild(card);
+  }
+
+  function exportTunnelReport(data) {
+    var rows = [['รหัสสาขา', 'ชื่อสาขา', 'ชื่อ tunnel', 'หลุด (ครั้ง)', 'รวม (นาที)', 'นานสุด (นาที)', 'หลุดล่าสุด']];
+    data.rows.forEach(function (r) {
+      rows.push([r.site_code, r.site_name, r.iface, r.downs, Number(r.down_mins), Number(r.longest_mins), bkkIsoDay(r.last_down) + ' ' + bkkTimeHm(r.last_down)]);
     });
-    catTbl.appendChild(catBdy);
-    catWrap.appendChild(catTbl);
-    catCard.appendChild(catWrap);
-    grid2.appendChild(catCard);
+    exportXlsx('เน็ตสาขาหลุด-' + data.days + 'วัน-' + bkkToday() + '.xlsx', [{ name: 'เน็ตสาขาหลุด', rows: rows }]);
+  }
 
-    // 2. By Domain
-    var domCard = el('div', 'card');
-    domCard.appendChild(el('h3', 'item-title', 'โดเมนที่พบบ่อย (' + (sec.by_domain || []).length + ' โดเมน)'));
-    var domWrap = el('div', 'table-wrap');
-    domWrap.style.marginTop = '8px';
-    var domTbl = el('table', 'grid');
-    domTbl.innerHTML = '<thead><tr><th>โดเมน</th><th>หมวด</th><th>การกระทำ</th><th>จำนวนครั้ง</th><th>เครื่อง</th></tr></thead>';
-    var domBdy = el('tbody');
-    (sec.by_domain || []).slice(0, 15).forEach(function (d) {
-      var tr = el('tr');
-      tr.appendChild(el('td', 'dev-mono', d.domain));
-      tr.appendChild(el('td', '', d.category));
-      var tdAct = el('td');
-      tdAct.appendChild(el('span', 'badge ' + (d.action === 'Denied' ? 'err' : 'muted'), d.action === 'Denied' ? 'บล็อก' : 'อนุญาต'));
-      tr.appendChild(tdAct);
-      tr.appendChild(el('td', 'dev-mono', fmtN(d.hits)));
-      tr.appendChild(el('td', 'dev-mono', fmtN(d.unique_devices)));
-      domBdy.appendChild(tr);
-    });
-    domTbl.appendChild(domBdy);
-    domWrap.appendChild(domTbl);
-    domCard.appendChild(domWrap);
-    grid2.appendChild(domCard);
-
-    host.appendChild(grid2);
-
-    // 3. By Device (computer_name / label / MAC / IP only — zero employee name)
-    var devCard = el('div', 'card');
-    devCard.style.marginTop = '12px';
-    devCard.appendChild(el('h3', 'item-title', 'สรุปตามเครื่องคอมพิวเตอร์ (' + (sec.by_device || []).length + ' เครื่อง)'));
-    var devWrap = el('div', 'table-wrap');
-    devWrap.style.marginTop = '8px';
-    var devTbl = el('table', 'grid');
-    devTbl.innerHTML = '<thead><tr><th>สาขา</th><th>เครื่อง (Computer Name / MAC)</th><th>ทั้งหมด</th><th>ถูกบล็อก</th><th>โดเมนหลัก</th></tr></thead>';
-    var devBdy = el('tbody');
-    (sec.by_device || []).slice(0, 25).forEach(function (dv) {
-      var tr = el('tr');
-      tr.appendChild(el('td', 'site-code', dv.site_code ? (dv.site_code + ' ' + dv.site_name) : 'ยังไม่ผูกสาขา'));
-      var devLabel = (dv.computer_name || dv.label || dv.mac) + (dv.role ? ' (' + dv.role + ')' : '') + ' · ' + dv.mac + (dv.ip ? ' · ' + dv.ip : '');
-      tr.appendChild(el('td', 'dev-mono', devLabel));
-      tr.appendChild(el('td', 'dev-mono', fmtN(dv.hits)));
-      var tdDen = el('td');
-      tdDen.appendChild(el('span', 'badge ' + (dv.denied_hits > 0 ? 'err' : 'muted'), fmtN(dv.denied_hits)));
-      tr.appendChild(tdDen);
-      var topDoms = (dv.top_domains || []).map(function (td) { return td.domain + ' (' + fmtN(td.hits) + ')'; }).join(', ');
-      tr.appendChild(el('td', 'dev-mono', topDoms || '-'));
-      devBdy.appendChild(tr);
-    });
-    devTbl.appendChild(devBdy);
-    devWrap.appendChild(devTbl);
-    devCard.appendChild(devWrap);
-    host.appendChild(devCard);
+  function bkkIsoDay(iso) {
+    var ms = Date.parse(iso);
+    return Number.isFinite(ms) ? new Date(ms + 7 * 3600 * 1000).toISOString().slice(0, 10) : '';
   }
 
   function bkkMinuteOfDay(iso) {
